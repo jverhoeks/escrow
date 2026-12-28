@@ -10,6 +10,11 @@ import "strings"
 // slash-separated segments (alphanumerics, '.', '-', '_', '@', '+', '~', '/')
 // and rejects: empty/over-long input, any "."/".."/empty path segment
 // (traversal), control characters, spaces, and the injection-prone '?', '#', '\'.
+//
+// It also rejects '%': handlers see the already percent-decoded path (see
+// server.CanonicalPath), so a remaining '%' means double encoding that the
+// upstream would decode again into a different artifact than the one escrow
+// policy-checked (GHSA-x7hv-xhvg-53fq).
 func Safe(s string) bool {
 	if s == "" || len(s) > 512 {
 		return false
@@ -19,7 +24,7 @@ func Safe(s string) bool {
 			return false
 		}
 		switch r {
-		case '?', '#', '\\':
+		case '?', '#', '\\', '%':
 			return false
 		}
 	}

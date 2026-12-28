@@ -19,6 +19,7 @@ import (
 	"github.com/jverhoeks/escrow/internal/eventlog"
 	"github.com/jverhoeks/escrow/internal/handler/gomod"
 	"github.com/jverhoeks/escrow/internal/policy"
+	"github.com/jverhoeks/escrow/internal/server"
 	"github.com/jverhoeks/escrow/internal/trust"
 )
 
@@ -56,6 +57,8 @@ func TestGoModHandler_BlobWriteError_NoHang(t *testing.T) {
 	}
 }
 
+// GHSA-x7hv-xhvg-53fq: a percent-encoded zip request must hit the same policy
+// gate as the plain one (and record the block), not slip through to upstream.
 func TestGoModHandler_BlockedZip_403(t *testing.T) {
 	c := cache.NewMemory()
 	defer c.Close()
@@ -64,19 +67,67 @@ func TestGoModHandler_BlockedZip_403(t *testing.T) {
 	require.NoError(t, bl.Add(block.Entry{Ecosystem: "go", Name: "example.com/mod", Version: "v1.0.0"}))
 	pol := policy.New(nil).WithBlockList(bl)
 	ev := eventlog.New(10)
-	h := gomod.New(http.DefaultClient, "http://127.0.0.1:0", trust.NewEngine(), pol, c, ev)
+	up := failingUpstream(t)
+	h := gomod.New(up.Client(), up.URL, trust.NewEngine(), pol, c, ev)
 
 	r := chi.NewRouter()
+	r.Use(server.CanonicalPath)
 	h.Mount(r)
-	req := httptest.NewRequest(http.MethodGet, "/go/example.com/mod/@v/v1.0.0.zip", nil)
-	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, req)
+	for i, path := range []string{
+		"example.com/mod/@v/v1.0.0.zip",
+		"example.com/mod/@v/v1.0.0.zi%70",
+		"example.com/mod/@v/v1.0.0%2Ezip",
+		"example.com/%6dod/%40v/v1.0.%30.zip",
+	} {
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/go/"+path, nil))
+		assert.Equal(t, http.StatusForbidden, rr.Code, path)
+		events := ev.Events("")
+		assert.Len(t, events, i+1, path)
+		for _, event := range events {
+			assert.Equal(t, "block", event.Action)
+			assert.Equal(t, "example.com/mod@v1.0.0", event.Package)
+		}
+	}
+}
 
-	require.Equal(t, http.StatusForbidden, rr.Code)
-	events := ev.Events("")
-	require.Len(t, events, 1)
-	assert.Equal(t, "block", events[0].Action)
-	assert.Equal(t, "example.com/mod@v1.0.0", events[0].Package)
+// failingUpstream is an upstream that fails the test if any request reaches it.
+func failingUpstream(t *testing.T) *httptest.Server {
+	t.Helper()
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("request must not be forwarded upstream: %s", r.URL.RequestURI())
+		http.Error(w, "unexpected", http.StatusTeapot)
+	}))
+	t.Cleanup(up.Close)
+	return up
+}
+
+// Anything that isn't an exact GOPROXY request form is refused locally and never
+// forwarded: unknown endpoints, double encoding, smuggled query/segments.
+func TestGoModHandler_RejectsAmbiguousPaths(t *testing.T) {
+	c := cache.NewMemory()
+	defer c.Close()
+	up := failingUpstream(t)
+	h := gomod.New(up.Client(), up.URL, trust.NewEngine(), policy.New(nil), c, nil)
+
+	for _, canonical := range []bool{true, false} {
+		r := chi.NewRouter()
+		if canonical {
+			r.Use(server.CanonicalPath)
+		}
+		h.Mount(r)
+		for _, path := range []string{
+			"@v/unknown", "@v/v1.0.0.zi%2570",
+			"@v/v1.0.0.zip%3F.mod", "@v/v1.0.0.zip%23.mod", "@v/%2e%2e/list",
+			"@v/nested%2Fv1.0.0.zip", "@v/nested/v1.0.0.zip", "@v/.zip", "@v/1.0.0.zip",
+			"@v/list%2Fx", "@latest/other", "@latest%2Fother",
+		} {
+			rr := httptest.NewRecorder()
+			r.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/go/example.com/mod/"+path, nil))
+			assert.Contains(t, []int{http.StatusBadRequest, http.StatusNotFound}, rr.Code,
+				"canonical=%v path=%s", canonical, path)
+		}
+	}
 }
 
 // A blocked version must not be served even from a warm cache — the download

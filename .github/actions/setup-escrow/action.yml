@@ -38,6 +38,16 @@ runs:
   using: composite
   steps:
 
+    - name: Validate escrow inputs
+      shell: bash
+      env:
+        ESCROW_VERSION: ${{ inputs.version }}
+        ESCROW_PORT: ${{ inputs.port }}
+        ESCROW_MIN_DAYS: ${{ inputs.min-days }}
+        ESCROW_OSV: ${{ inputs.osv-severity }}
+        ESCROW_CACHE_SUFFIX: ${{ inputs.cache-key-suffix }}
+      run: bash "$GITHUB_ACTION_PATH/validate.sh"
+
     # ── 1. Restore package cache ───────────────────────────────────────────────
     - name: Restore escrow package cache
       id: cache

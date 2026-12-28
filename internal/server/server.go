@@ -94,9 +94,33 @@ func responseClassMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// CanonicalPath makes chi route on the percent-decoded request path, so every
+// handler's URL params (and therefore its artifact dispatch, policy checks and
+// upstream URLs) see the same name/version the upstream registry will resolve.
+//
+// By default chi routes on r.URL.RawPath when it is set, leaving params
+// percent-encoded: ".zi%70" escaped the Go handler's ".zip" policy-gated branch
+// and "1.0.%30" escaped a blocklist entry for "1.0.0", while the upstream
+// decoded both to the real artifact (GHSA-x7hv-xhvg-53fq). A '%' left after this
+// single decode (double encoding, e.g. "%2570") is rejected by pkgname.Safe.
+//
+// Only chi's RoutePath is set; r.URL is untouched so access logs keep the raw
+// request as the client sent it.
+func CanonicalPath(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawPath != "" {
+			if rctx := chi.RouteContext(r.Context()); rctx != nil {
+				rctx.RoutePath = r.URL.Path
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func New(opts Options, log zerolog.Logger) *Server {
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
+	r.Use(CanonicalPath)
 	r.Use(responseClassMiddleware)
 
 	// Cap request (upload) body size on all proxy traffic. This limits inbound

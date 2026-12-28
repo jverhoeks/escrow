@@ -16,6 +16,7 @@ func TestSafe(t *testing.T) {
 	bad := []string{
 		"", "..", ".", "a/../b", "../etc/passwd", "a//b", "/leading", "trailing/",
 		"pkg?evil=1", "pkg#frag", "a b", "ctrl\x00", "back\\slash",
+		"v1.0.0.zi%70", "pkg%2Fother", "%2e%2e",
 	}
 	for _, s := range bad {
 		if Safe(s) {

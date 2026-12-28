@@ -75,25 +75,59 @@ func (h *Handler) Serve(w http.ResponseWriter, r *http.Request) {
 		h.serveVersioned(w, r, urlPath[:idx], urlPath[idx+4:])
 		return
 	}
-	if idx := strings.Index(urlPath, "/@latest"); idx >= 0 {
-		h.serveLatest(w, r, urlPath[:idx])
+	if module, ok := strings.CutSuffix(urlPath, "/@latest"); ok && validModule(module) {
+		h.serveLatest(w, r, module)
 		return
 	}
 	http.NotFound(w, r)
 }
 
+// validModule reports whether an escaped module path can be a real module: Go
+// module paths never contain '@', so one here means a malformed or smuggled
+// request (e.g. a second "/@v/" segment).
+func validModule(escapedModule string) bool {
+	return escapedModule != "" && !strings.Contains(escapedModule, "@")
+}
+
+// serveVersioned dispatches the GOPROXY "$module/@v/$request" endpoints. Only
+// the protocol's exact request forms are accepted; anything else is a 404 and is
+// never forwarded upstream. Forwarding unknown requests let an encoded zip
+// request ("v1.0.0.zi%70") reach the upstream without the zip policy gate
+// (GHSA-x7hv-xhvg-53fq). Requests arrive percent-decoded (server.CanonicalPath)
+// and pkgname.Safe has already rejected any leftover '%'.
 func (h *Handler) serveVersioned(w http.ResponseWriter, r *http.Request, escapedModule, request string) {
-	switch {
-	case strings.HasSuffix(request, ".info"):
-		h.serveInfo(w, r, escapedModule, request)
-	case strings.HasSuffix(request, ".mod"):
-		h.serveMod(w, r, escapedModule, request)
-	case strings.HasSuffix(request, ".zip"):
-		h.serveZip(w, r, escapedModule, request)
-	default:
-		// list and other pass-through with meta cache
-		h.servePassthrough(w, r, escapedModule, request, listTTL)
+	if !validModule(escapedModule) || strings.Contains(request, "/") {
+		http.NotFound(w, r)
+		return
 	}
+	if request == "list" {
+		h.serveList(w, r, escapedModule)
+		return
+	}
+	ext, ok := versionedExt(request)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	switch ext {
+	case ".info":
+		h.serveInfo(w, r, escapedModule, request)
+	case ".mod":
+		h.serveMod(w, r, escapedModule, request)
+	case ".zip":
+		h.serveZip(w, r, escapedModule, request)
+	}
+}
+
+// versionedExt returns the extension of a "$version.info|.mod|.zip" request.
+// The version must be non-empty and start with 'v' like every Go module version.
+func versionedExt(request string) (ext string, ok bool) {
+	for _, ext := range []string{".info", ".mod", ".zip"} {
+		if v, found := strings.CutSuffix(request, ext); found {
+			return ext, len(v) >= 2 && v[0] == 'v'
+		}
+	}
+	return "", false
 }
 
 func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, escapedModule, request string) {
@@ -299,8 +333,12 @@ func (h *Handler) serveZip(w http.ResponseWriter, r *http.Request, escapedModule
 	recordDownload()
 }
 
-// servePassthrough proxies non-versioned paths (list, etc.) with a short meta cache.
-func (h *Handler) servePassthrough(w http.ResponseWriter, r *http.Request, escapedModule, request string, ttl time.Duration) {
+// serveList proxies the "$module/@v/list" version listing with a short meta
+// cache. It is the only versioned endpoint served without a policy check, so it
+// must only ever be reached for the exact "list" request.
+func (h *Handler) serveList(w http.ResponseWriter, r *http.Request, escapedModule string) {
+	const request = "list"
+	const ttl = listTTL
 	cacheKey := "go/pass/" + escapedModule + "/@v/" + request
 	if cached, _ := h.cache.GetMeta(r.Context(), cacheKey); cached != nil {
 		metrics.CacheHitsTotal.WithLabelValues("go", "pass").Inc()

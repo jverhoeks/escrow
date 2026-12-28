@@ -7,6 +7,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.11.1] — 2026-12-28
+
+### Security
+
+- **Percent-encoded request paths bypassed policy checks
+  ([GHSA-x7hv-xhvg-53fq](https://github.com/jverhoeks/escrow/security/advisories/GHSA-x7hv-xhvg-53fq)).**
+  chi routed on the raw, still-encoded path, so a Go zip requested as
+  `v1.0.0.zi%70` skipped the `.zip` policy gate and was passed through upstream
+  unchecked (and unlogged); encoded name/version segments (`1.0.%30`) could
+  likewise dodge blocklist entries in other ecosystems. The server now routes on
+  the percent-decoded path (`server.CanonicalPath`), so every handler checks the
+  same name/version the upstream resolves; `pkgname.Safe` rejects any `%` left
+  after decoding (double encoding); and the Go handler accepts only exact GOPROXY
+  request forms (`list`, `$v.info|.mod|.zip`, `@latest`), returning 404 instead
+  of forwarding anything else.
+- Go toolchain bumped to 1.27.5 (six reachable stdlib vulnerabilities) and
+  `go-chi/chi/v5` to 5.5.0 (GO-2026-6824). `govulncheck` now runs in CI.
+- The setup-escrow GitHub Actions validate their inputs before writing them into
+  config files, `$GITHUB_ENV` or cache keys.
+
 ## [1.11.0] — 2026-06-29
 
 ### Security & reliability (2026-06 architecture & security audit)
